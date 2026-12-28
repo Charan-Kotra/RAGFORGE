@@ -32,6 +32,7 @@ from ragforge.app.rate_limit import enforce_rate_limit
 from ragforge.app.retrieval.vector import get_qdrant
 from ragforge.app.retrieval.vector_store import count_document_chunks, delete_document, get_indexed_chunks
 from ragforge.core.config import get_settings
+from ragforge.guardrails.injection import scan_texts
 from ragforge.ingestion.chunker import chunk_documents
 from ragforge.ingestion.loader import SUPPORTED_EXTENSIONS, ingest_file
 from ragforge.vector.reindex import reindex
@@ -54,6 +55,8 @@ class DocumentInfo(BaseModel):
 
 class UploadResult(DocumentInfo):
     replaced_previous_version: bool
+    flagged_chunks: int = 0
+    flagged_patterns: list[str] = []
 
 
 class DeleteResult(BaseModel):
@@ -96,8 +99,10 @@ def _check_content(filename: str, data: bytes) -> None:
             raise HTTPException(status_code=415, detail="Text files must be UTF-8.") from None
 
 
-def _check_extractable(path: Path, filename: str) -> None:
+def _check_extractable(path: Path, filename: str) -> list:
     """Parse and chunk the file before touching the index, so a bad file is a 422, not a 500.
+
+    Returns the chunks, so they can be scanned for prompt injection.
 
     The staged copy keeps a hidden name, which the loader may reject by
     extension; it is parsed through a temporary link with the real suffix.
@@ -118,6 +123,33 @@ def _check_extractable(path: Path, filename: str) -> None:
     if not chunks:
         path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail="No text could be extracted from the file.")
+    return chunks
+
+
+def _check_injection(path: Path, chunks: list, policy: str):
+    """Scan the chunks for instruction-like text; refuse the file when the policy is "reject".
+
+    The response names the patterns that matched, never the matched text.
+    """
+    if policy == "off":
+        return None
+    summary = scan_texts(chunk.page_content for chunk in chunks)
+    if summary.flagged:
+        logger.warning(
+            "Upload contains %d chunk(s) with instruction-like text: %s",
+            summary.flagged,
+            ", ".join(summary.patterns),
+        )
+    if summary.flagged and policy == "reject":
+        path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"File refused: {summary.flagged} part(s) contain text that looks like instructions "
+                f"to the model ({', '.join(summary.patterns)}). See SECURITY.md."
+            ),
+        )
+    return summary
 
 
 def _corpus_changed(request: Request) -> str | None:
@@ -142,7 +174,8 @@ def upload_document(request: Request, file: UploadFile, key_id: str = Depends(en
     replaced = target.exists()
 
     staged.write_bytes(data)
-    _check_extractable(staged, filename)
+    chunks = _check_extractable(staged, filename)
+    scan = _check_injection(staged, chunks, settings.injection_policy)
     if replaced:
         os.replace(target, backup)
     os.replace(staged, target)
@@ -160,8 +193,14 @@ def upload_document(request: Request, file: UploadFile, key_id: str = Depends(en
     backup.unlink(missing_ok=True)
 
     request.app.state.corpus_version = summary.corpus_version
+    flagged = scan.flagged if scan else 0
     request.state.log_fields.update(
-        {"upload_bytes": len(data), "document_id": summary.document_id, "chunks": summary.chunks}
+        {
+            "upload_bytes": len(data),
+            "document_id": summary.document_id,
+            "chunks": summary.chunks,
+            "flagged_chunks": flagged,
+        }
     )
     return UploadResult(
         document_id=summary.document_id,
@@ -169,6 +208,8 @@ def upload_document(request: Request, file: UploadFile, key_id: str = Depends(en
         chunks=summary.chunks,
         pages=summary.pages,
         replaced_previous_version=replaced,
+        flagged_chunks=flagged,
+        flagged_patterns=scan.patterns if scan else [],
     )
 
 

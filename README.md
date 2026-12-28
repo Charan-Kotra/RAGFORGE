@@ -16,14 +16,18 @@ flowchart LR
     D -- top 30 --> F[Reciprocal Rank Fusion]
     B -- top 30 --> F
     F -- top 30 --> R[Cross-encoder rerank<br/>ms-marco-MiniLM-L-6-v2]
-    R -- top 5 --> G[llama3.2:3b via Ollama<br/>answer with Source N citations]
-    G --> V{Grounding verifier<br/>off by default}
+    R -- top 5 --> S[Injection scan<br/>quarantine flagged chunks]
+    S --> G[llama3.2:3b via Ollama<br/>answer with Source N citations]
+    G --> O[Output check<br/>unknown links, prompt echo]
+    O --> V{Grounding verifier<br/>off by default}
     V --> A[Answer + sources +<br/>abstained / abstention_reason]
 ```
 
 **Ingestion:** PDF → text cleaning → pages joined → section-aware chunking (numbered legal sections are kept whole when they fit in 1,000 characters, otherwise split with 150 characters of overlap; each chunk records its start and end page) → embeddings → Qdrant. Joining pages first keeps a clause that continues onto the next page in one chunk. The document ID is a hash of the file's contents, so re-indexing the same file from any path replaces its chunks instead of duplicating them.
 
-**Abstention is a field, not a phrase.** `/query` returns `abstained` and `abstention_reason` (`no_results`, `model_abstained` or `failed_verification`), so clients and the evaluation never guess from the answer's wording.
+**Abstention is a field, not a phrase.** `/query` returns `abstained` and `abstention_reason` (`no_results`, `model_abstained`, `failed_verification` or `unsafe_output`), so clients and the evaluation never guess from the answer's wording.
+
+**Prompt-injection defence:** retrieved chunks that contain instructions aimed at the model ("ignore all previous instructions", chat-template markers, text hidden in invisible Unicode) are left out of the prompt, and links or images the sources do not contain are removed from the answer, so a poisoned document cannot send the reader to a phishing page or leak data through an image URL. Twelve attack cases are tested offline in CI, with no false positives on either evaluation document or on 417 saved model answers. Threat model, controls and known gaps: [SECURITY.md](SECURITY.md).
 
 **API layer:** every request passes through a request-ID middleware that writes one JSON log line per request. Protected endpoints then check the API key (`X-API-Key`, stored only as SHA-256 hashes) and a per-key rate limit in Redis. `/query` checks a Redis answer cache, keyed by a hash of the normalized question and invalidated whenever the indexed content changes. Redis problems never take the API down: rate limiting and caching fail open, with a warning in the log.
 
@@ -69,6 +73,7 @@ On a [remote work policy](data/remote_work_policy.md) with 32 questions and both
 
 - [Evaluation](docs/evaluation.md): what each experiment decided, how answers are scored, second document
 - [Reference](docs/reference.md): API, status codes, logs, project layout
+- [Security](SECURITY.md): threat model, prompt-injection defences, how they are tested, known gaps
 
 ## Known failures and limitations
 
@@ -129,9 +134,12 @@ uv run python -m ragforge.vector.reindex data/remote_work_policy.md
 uv run python tests/evaluation/retrieval_eval.py --dataset data/eval/policy_eval.json
 uv run python tests/evaluation/answer_eval.py --dataset data/eval/policy_eval.json --json data/eval/runs/policy-3b.json
 uv run python tests/evaluation/answer_eval.py --compare data/eval/runs/A.json data/eval/runs/B.json
+
+# prompt injection: 12 attack cases, 4 configurations (no Qdrant needed)
+uv run python tests/evaluation/injection_eval.py --json data/eval/runs/injection-3b.json
 ```
 
-`answer_eval.py` options: `--model`, `--prompt {clean,clean-v2}`, `--verifier {on,off}`, `--top-k`, `--num-ctx`, `--only q04 q06`, `--verbose`, `--rescore RUN.json`. A full run takes about 5 minutes on an M1 MacBook Air.
+`answer_eval.py` options: `--model`, `--prompt {clean,clean-v2,clean-v2-guarded}`, `--verifier {on,off}`, `--top-k`, `--num-ctx`, `--only q04 q06`, `--verbose`, `--rescore RUN.json`. A full run takes about 5 minutes on an M1 MacBook Air.
 
 ### Configuration
 
@@ -147,6 +155,7 @@ Settings come from environment variables or `.env` (see [`.env.example`](.env.ex
 | `LOG_FORMAT` / `LOG_LEVEL` | `json` / `INFO` | `text` for human-readable logs |
 | `OLLAMA_MODEL` | `llama3.2:3b` | Generation model |
 | `GROUNDING_VERIFIER_ENABLED` | `false` | See the verifier experiment above |
+| `INJECTION_POLICY` | `quarantine` | `quarantine`, `reject` (also refuse such uploads) or `off`; see [SECURITY.md](SECURITY.md) |
 
 The embedding model and vector size must match the Qdrant collection; changing the embedding model means re-indexing into a new collection.
 
@@ -157,6 +166,7 @@ The embedding model and vector size must match the Qdrant collection; changing t
 - Never commit `.env`, API keys or private documents. `.env.example` holds local development defaults only.
 - API keys are stored only as hashes and compared in constant time. Without configured keys the API fails closed.
 - Uploads are limited in size and type, stored under a sanitized name inside `UPLOAD_DIR`, and never executed.
+- Retrieved chunks are scanned for prompt injection and answers are checked for unknown links and prompt leaks; see [SECURITY.md](SECURITY.md) for the threat model and known gaps.
 - Not included: TLS (terminate it at a reverse proxy), key rotation beyond editing `API_KEY_HASHES`, and per-key permissions. Put it behind a reverse proxy before exposing it to the internet.
 
 ## License

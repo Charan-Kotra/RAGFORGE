@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -69,6 +70,14 @@ class Settings(BaseSettings):
     # Document uploads (POST /documents): where files are kept, and the size limit.
     upload_dir: str = "data/uploads"
     max_upload_mb: int = 10
+
+    # Prompt-injection defence (see ragforge/guardrails and SECURITY.md).
+    #   quarantine: retrieved chunks that contain instruction-like text are
+    #               dropped before generation; uploads with such text are
+    #               accepted and the response reports how many chunks matched.
+    #   reject:     as quarantine, and uploads with such text are refused (422).
+    #   off:        no scanning (the output check still runs).
+    injection_policy: Literal["off", "quarantine", "reject"] = "quarantine"
 
     # Seconds a /query answer stays in the Redis cache (0 disables caching).
     answer_cache_ttl_seconds: int = 3600

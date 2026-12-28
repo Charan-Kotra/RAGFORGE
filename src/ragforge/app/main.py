@@ -26,6 +26,7 @@ from ragforge.app.errors import DEPENDENCY_ERRORS, UNAVAILABLE_DETAIL, dependenc
 from ragforge.app.middleware import RequestContextMiddleware
 from ragforge.app.rate_limit import enforce_rate_limit
 from ragforge.core.logging import configure_logging
+from ragforge.guardrails.injection import scan_text
 
 settings = get_settings()
 
@@ -149,6 +150,11 @@ def _check(name: str, client, probe) -> str:
     return "ok"
 
 
+# Bump when the injection or output checks change, so cached answers made
+# under the old checks are not served.
+GUARDRAILS_VERSION = "1"
+
+
 def _answer_fingerprint() -> str:
     """Everything besides the question and top_k that changes an answer."""
     return config_fingerprint(
@@ -157,6 +163,8 @@ def _answer_fingerprint() -> str:
         settings.grounding_verifier_enabled,
         settings.qdrant_collection,
         settings.embedding_model,
+        settings.injection_policy,
+        GUARDRAILS_VERSION,
     )
 
 
@@ -180,6 +188,12 @@ def query_documents(
     query = request.query.strip()
     log_fields = http_request.state.log_fields
     log_fields.update({"top_k": request.top_k, "query_chars": len(query)})
+    # The question itself is not blocked (the caller holds a valid API key and
+    # can only hurt their own answer), but injection attempts are recorded,
+    # by pattern name only, so they can be monitored.
+    query_flags = scan_text(query)
+    if query_flags:
+        log_fields["query_injection_flags"] = query_flags
 
     if not query:
         raise HTTPException(
@@ -247,6 +261,8 @@ def query_documents(
         sources=sources,
         abstained=getattr(result, "abstained", False),
         abstention_reason=getattr(result, "abstention_reason", None),
+        quarantined_sources=getattr(result, "quarantined_sources", 0),
+        links_removed=getattr(result, "links_removed", 0),
     )
     if cache_key:
         set_cached_answer(
@@ -260,6 +276,8 @@ def query_documents(
             "abstained": response.abstained,
             "abstention_reason": response.abstention_reason,
             "sources": len(sources),
+            "quarantined_sources": response.quarantined_sources,
+            "links_removed": response.links_removed,
             **{f"{name}_ms": value for name, value in (getattr(result, "timings_ms", None) or {}).items()},
         }
     )

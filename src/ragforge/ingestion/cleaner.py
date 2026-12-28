@@ -6,6 +6,8 @@ from collections.abc import Sequence
 
 from langchain_core.documents import Document
 
+from ragforge.guardrails.injection import strip_invisible
+
 
 # Characters that are invisible/control characters and should not appear
 # in normal extracted document text.
@@ -100,6 +102,9 @@ def clean_text(text: str) -> str:
 
     text = normalize_unicode(text)
     text = remove_control_characters(text)
+    # Zero-width, bidi-override and tag characters can hide instructions from
+    # a human reviewer while the model still reads them (see guardrails).
+    text = strip_invisible(text)
     text = normalize_line_endings(text)
 
     # Fix words broken across lines, e.g.:

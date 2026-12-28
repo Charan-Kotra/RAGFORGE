@@ -10,11 +10,14 @@ from ragforge.app.generation.grounding import (
     is_abstention_answer,
 )
 from ragforge.app.generation.llm import generate_answer_with_stats
+from ragforge.app.generation.prompts import SYSTEM_PROMPTS
 from ragforge.app.retrieval.search import HybridSearcher
 from ragforge.app.retrieval.types import SearchResult
 from ragforge.app.retrieval.vector import get_qdrant
 from ragforge.app.retrieval.vector_store import get_indexed_chunks
 from ragforge.core.config import Settings
+from ragforge.guardrails.injection import quarantine_results
+from ragforge.guardrails.output import check_output
 from ragforge.ingestion.embedder import get_embedding_model
 
 logger = logging.getLogger(__name__)
@@ -25,9 +28,15 @@ class RAGResponse:
     """Final answer plus what happened on the way.
 
     abstention_reason: None (answered), "no_results" (retrieval returned
-    nothing), "model_abstained" (the model said the answer is not in the
-    sources) or "failed_verification" (the verifier rejected the model's
-    answer, or the check was malformed or raised; see ``verification``).
+    nothing, or every retrieved chunk was quarantined), "model_abstained"
+    (the model said the answer is not in the sources), "failed_verification"
+    (the verifier rejected the model's answer, or the check was malformed or
+    raised; see ``verification``) or "unsafe_output" (the output check
+    blocked the answer, e.g. because it repeated the system prompt).
+
+    quarantined_sources counts retrieved chunks dropped because they contain
+    instruction-like text; quarantine_flags lists the pattern names found.
+    links_removed counts links and images removed from the answer.
     """
 
     query: str
@@ -39,6 +48,9 @@ class RAGResponse:
     verification: dict | None = None
     timings_ms: dict[str, float] = field(default_factory=dict)
     generation_stats: dict | None = None
+    quarantined_sources: int = 0
+    quarantine_flags: list[str] = field(default_factory=list)
+    links_removed: int = 0
 
 
 _searcher: HybridSearcher | None = None
@@ -126,6 +138,19 @@ def answer_query(
 
     logger.info("Hybrid retrieval returned %d chunks", len(results))
 
+    # Indirect prompt injection: drop retrieved chunks that contain
+    # instruction-like text before they reach the model. Only pattern names
+    # are logged, never the chunk text.
+    removed_flags: list[list[str]] = []
+    if getattr(settings, "injection_policy", "quarantine") != "off":
+        results, removed_flags = quarantine_results(results)
+        if removed_flags:
+            logger.warning(
+                "Quarantined %d retrieved chunk(s) with instruction-like text: %s",
+                len(removed_flags),
+                ", ".join(sorted({name for flags in removed_flags for name in flags})),
+            )
+
     start = time.perf_counter()
     candidate, generation_stats = generate_answer_with_stats(
         settings=settings,
@@ -137,18 +162,35 @@ def answer_query(
     )
     timings["generation"] = _ms_since(start)
 
+    # Remove links and images the sources do not contain, and block answers
+    # that repeat a system prompt.
+    output = check_output(
+        candidate,
+        sources=[result.text for result in results],
+        system_prompts=[*SYSTEM_PROMPTS.values(), *([system_prompt] if system_prompt else [])],
+    )
+
     response = RAGResponse(
         query=query,
-        answer=candidate,
+        answer=output.answer,
         sources=results,
         candidate_answer=candidate,
         timings_ms=timings,
         generation_stats=generation_stats,
+        quarantined_sources=len(removed_flags),
+        quarantine_flags=sorted({name for flags in removed_flags for name in flags}),
+        links_removed=output.links_removed,
     )
+    if output.links_removed:
+        logger.warning("Removed %d link(s) or image(s) not found in the sources", output.links_removed)
 
     if not results:
         response.abstained = True
         response.abstention_reason = "no_results"
+    elif output.blocked:
+        logger.warning("Output check blocked the answer (%s)", output.reason)
+        response.abstained = True
+        response.abstention_reason = "unsafe_output"
     elif is_abstention_answer(candidate):
         response.abstained = True
         response.abstention_reason = "model_abstained"
@@ -156,7 +198,7 @@ def answer_query(
         verdict = check_answer_grounded(
             settings=settings,
             query=query,
-            answer=candidate,
+            answer=response.answer,
             results=results,
         )
         response.verification = asdict(verdict)

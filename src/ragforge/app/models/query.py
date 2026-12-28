@@ -27,10 +27,19 @@ class QueryResponse(BaseModel):
         default=False,
         description="True when this answer was served from the answer cache.",
     )
-    abstention_reason: Literal["no_results", "model_abstained", "failed_verification"] | None = Field(
+    abstention_reason: Literal["no_results", "model_abstained", "failed_verification", "unsafe_output"] | None = Field(
         default=None,
         description=(
-            "Why the system abstained: retrieval found nothing, the model said the "
-            "sources do not contain the answer, or the grounding check rejected the answer."
+            "Why the system abstained: retrieval found nothing (or every retrieved chunk was "
+            "quarantined), the model said the sources do not contain the answer, the grounding "
+            "check rejected the answer, or the output check blocked it."
         ),
+    )
+    quarantined_sources: int = Field(
+        default=0,
+        description="Retrieved chunks left out of the prompt because they contain instruction-like text.",
+    )
+    links_removed: int = Field(
+        default=0,
+        description="Links or images removed from the answer because the sources do not contain them.",
     )
