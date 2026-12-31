@@ -84,7 +84,9 @@ def compare_runs(base: list[dict], head: list[dict], question_ids: Sequence[str]
         Check(f"Points (of {n})", round(total_a, 2), round(total_b, 2), f"at least {lowest:.2f}",
               total_b >= lowest - 1e-9),
         Check("Score floor", round(total_a / n, 3), round(total_b / n, 3), f"at least {limits.min_score}",
-              total_b / n >= limits.min_score - 1e-9),
+              # A change that doesn't lower the score passes even below the floor. Otherwise a project that is
+              # there could merge nothing any more, improvements included.
+              total_b / n >= limits.min_score - 1e-9 or total_b >= total_a - 1e-9),
         no_more_than("Wrong yes/no answers", lambda x: x["contradicted"], limits.max_new_contradictions),
         Check("Correct refusals", refused_a, refused_b, f"at least {refused_a - limits.max_fewer_refusals}",
               refused_b >= refused_a - limits.max_fewer_refusals),
@@ -96,7 +98,7 @@ def compare_runs(base: list[dict], head: list[dict], question_ids: Sequence[str]
     return result
 
 
-def to_markdown(name: str, result: GateResult, head: list[dict], questions: dict[str, dict]) -> str:
+def to_markdown(name: str, result: GateResult, base: list[dict], head: list[dict], questions: dict[str, dict]) -> str:
     """The report shown on the pull request's check page."""
     lines = [f"## {'✅' if result.passed else '❌'} Answer eval: {name}", ""]
     if result.problems:
@@ -114,6 +116,13 @@ def to_markdown(name: str, result: GateResult, head: list[dict], questions: dict
         lines += [f"<details><summary>{qid} {was:.2f} → {now:.2f}: {q['question']}</summary>", "",
                   f"Expected: {q['expected']}", "", "Answer now:", "",
                   *(f"> {line}" for line in answers[qid].splitlines()), "", "</details>", ""]
+    before = {row["id"]: row["score"] for row in base}
+    for title, bad in (("Wrong yes/no now", lambda s: s["contradicted"]),
+                       ("No citation any more", lambda s: s["answerable"] and not s["citations"]),
+                       ("Answered, but should be refused", lambda s: s["correct_refusal"] is False)):
+        new = [row["id"] for row in head if bad(row["score"]) and not bad(before[row["id"]])]
+        if new:
+            lines += [f"{title}: {', '.join(new)}", ""]
     if better:
         lines += ["Better: " + ", ".join(f"{q} {was:.2f} → {now:.2f}" for q, was, now in better), ""]
     return "\n".join(lines)

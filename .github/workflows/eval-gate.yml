@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Commit or branch to compare this branch against
+        description: What to compare with (a commit, or origin/<branch>)
         default: origin/main
 
 concurrency:
@@ -23,7 +23,10 @@ permissions:
   contents: read
 
 env:
-  BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+  # For a pull request, GitHub checks out the result of merging it into the base branch as it is now. The first
+  # parent of that commit is the base to compare with. (base.sha in the event can be older, and other people's
+  # changes since then would count as this pull request's.)
+  BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
 
 jobs:
   changes:

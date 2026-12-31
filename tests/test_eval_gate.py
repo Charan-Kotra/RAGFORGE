@@ -28,8 +28,8 @@ def load_script(name):
         sys.path.remove(folder)
 
 
-def gate(monkeypatch, name, base, head) -> int:
-    monkeypatch.setattr(sys, "argv", ["eval_gate.py", name, str(base), str(head)])
+def gate(monkeypatch, name, base, head, *options) -> int:
+    monkeypatch.setattr(sys, "argv", ["eval_gate.py", name, str(base), str(head), *map(str, options)])
     return load_script("eval_gate").main()
 
 
@@ -74,6 +74,13 @@ def test_one_wrong_yes_no_is_enough() -> None:
     assert failed(compare_runs(GOOD, head, IDS, LIMITS["lease"])) == ["Wrong yes/no answers"]
 
 
+def test_the_floor_never_blocks_a_change_that_does_not_lower_the_score() -> None:
+    """Otherwise a project below it could merge nothing, not even an improvement."""
+    low, higher = [row(q, 0.5) for q in IDS], [row(q, 0.6) for q in IDS]
+    assert compare_runs(low, low, IDS, LIMITS["lease"]).passed
+    assert compare_runs(low, higher, IDS, LIMITS["lease"]).passed
+
+
 def test_two_lost_refusals_are_blocked_and_one_is_not() -> None:
     base = [refusal("q0"), refusal("q1"), *GOOD[2:]]
     one = [refusal("q0", False), *base[1:]]
@@ -98,6 +105,54 @@ def test_nothing_to_compare_is_not_a_pass() -> None:
     assert not compare_runs([], [], [], LIMITS["lease"]).passed
 
 
+@pytest.fixture
+def one_question_fewer(monkeypatch, tmp_path):
+    """The pull request deletes q01 from the dataset. Returns the dataset as it was."""
+    source = ROOT / "data" / "eval" / "lease_eval.json"
+    data = json.loads(source.read_text())
+    data["questions"] = [q for q in data["questions"] if q["id"] != "q01"]
+    (tmp_path / "lease_eval.json").write_text(json.dumps(data))
+    return ["--dataset", tmp_path / "lease_eval.json", "--base-dataset", source]
+
+
+def test_a_question_cannot_be_dropped_along_with_the_change_it_would_catch(
+    monkeypatch, capsys, one_question_fewer
+) -> None:
+    run = RUNS / "clean-v2-3b.json"
+    assert gate(monkeypatch, "lease", run, run, *one_question_fewer) == 1
+    assert "q01" in capsys.readouterr().out
+    assert gate(monkeypatch, "lease", run, run, *one_question_fewer, "--answers-code-unchanged") == 0
+
+
+def test_changed_labels_are_named_in_the_report(monkeypatch, capsys, tmp_path) -> None:
+    source = ROOT / "data" / "eval" / "lease_eval.json"
+    data = json.loads(source.read_text())
+    data["questions"][0]["answer_facts"] = [["anything"]]
+    (tmp_path / "lease_eval.json").write_text(json.dumps(data))
+    run = RUNS / "clean-v2-3b.json"
+    gate(monkeypatch, "lease", run, run, "--dataset", tmp_path / "lease_eval.json", "--base-dataset", source)
+    assert "labels of these questions: q01" in capsys.readouterr().out
+
+
+def test_the_base_branch_sets_the_limits_and_a_new_one_starts_with_the_change(monkeypatch, tmp_path) -> None:
+    bad = RUNS / "clean-3b-verifier-off.json", RUNS / "clean-3b-verifier-on.json"
+    old = json.loads((ROOT / "data" / "eval" / "gate.json").read_text())
+    loose = {**old, "lease": {k: 99 if k.startswith("max") else 0 for k in old["lease"]}}
+    del old["lease"]["max_more_uncited"]                    # the base doesn't know this limit yet
+    old["lease"]["max_something_old"] = 1                   # and has one that is gone
+    (tmp_path / "base.json").write_text(json.dumps(old))
+    (tmp_path / "head.json").write_text(json.dumps(loose))
+    options = "--limits", tmp_path / "head.json"
+    assert gate(monkeypatch, "lease", *bad, *options) == 0
+    assert gate(monkeypatch, "lease", *bad, *options, "--base-limits", tmp_path / "base.json") == 1
+
+
+def test_the_report_names_answers_that_lost_their_citation(monkeypatch, capsys) -> None:
+    gate(monkeypatch, "lease", RUNS / "clean-3b-verifier-off.json", RUNS / "current-3b.json")
+    out = capsys.readouterr().out
+    assert "No citation any more: " in out and "| Answers without a citation | 2 | 10 |" in out
+
+
 def test_production_mode_follows_the_defaults_in_the_code(monkeypatch, tmp_path) -> None:
     """A change of default prompt or verifier must be what gets evaluated."""
     module = load_script("answer_eval")
@@ -110,11 +165,13 @@ def test_production_mode_follows_the_defaults_in_the_code(monkeypatch, tmp_path)
     settings = Settings(_env_file=None, ollama_model="another-model", grounding_verifier_enabled=True)
     monkeypatch.setattr(module, "answer_query", fake)
     monkeypatch.setattr(module, "SYSTEM_PROMPT", "a new default prompt")
+    monkeypatch.setattr(module.QueryRequest.model_fields["top_k"], "default", 3)
     monkeypatch.setattr(module, "get_settings", lambda: settings)
     monkeypatch.setattr(sys, "argv", ["answer_eval.py", "--production", "--no-warmup"])
     with pytest.raises(SystemExit):
         module.main()
     assert (seen["system_prompt"], seen["model"], seen["verify"]) == ("a new default prompt", "another-model", True)
+    assert seen["top_k"] == 3                               # what POST /query uses, not this script's own default
 
 
 def test_env_example_matches_the_defaults_the_gate_tests() -> None:

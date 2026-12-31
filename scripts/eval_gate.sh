@@ -7,7 +7,7 @@
 # Needs Qdrant and Ollama running (docker compose up -d qdrant). Exit code 1 means "worse than allowed".
 # CI runs this same script (.github/workflows/eval-gate.yml).
 #
-# Only src/ differs between the two sides. Questions, documents and the eval scripts are this copy's for both.
+# Each side runs its own code with its own locked dependencies. Questions and documents are this copy's for both.
 set -euo pipefail
 
 name=${1:?usage: scripts/eval_gate.sh lease|policy [base-commit]}
@@ -36,13 +36,16 @@ run_side() {  # run_side before|after <code directory>
   mkdir -p "$work/$side" && cd "$work/$side"
   py() {
     env -u OLLAMA_MODEL -u EMBEDDING_MODEL -u VECTOR_SIZE -u GROUNDING_VERIFIER_ENABLED -u INJECTION_POLICY \
-      PYTHONPATH="$code/src" QDRANT_COLLECTION="$collection" OLLAMA_HOST="$ollama" LOG_LEVEL=WARNING \
-      uv run --quiet --project "$root" python "$@"
+      -u VIRTUAL_ENV QDRANT_COLLECTION="$collection" OLLAMA_HOST="$ollama" LOG_LEVEL=WARNING \
+      uv run --quiet --locked --project "$code" python "$@"
   }
   # If Python picked up the wrong copy, the code would be compared with itself and always pass.
   local loaded
   loaded=$(py -c 'import pathlib, ragforge; print(pathlib.Path(ragforge.__file__).resolve().parents[1])')
   [ "$loaded" = "$(cd "$code/src" && pwd -P)" ] || { echo "$side: loaded $loaded, expected $code/src" >&2; exit 2; }
+  # Each side's own script fits its own code. A base from before --production existed borrows this copy's.
+  local script="$code/tests/evaluation/answer_eval.py"
+  grep -q -e '--production' "$script" || script="$root/tests/evaluation/answer_eval.py"
 
   local model
   model=$(py -c 'from ragforge.core.config import get_settings; print(get_settings().ollama_model)')
@@ -52,7 +55,7 @@ run_side() {  # run_side before|after <code directory>
   for document in "${documents[@]}"; do
     py -m ragforge.vector.reindex "$root/$document" 2> "$work/index.log" || { cat "$work/index.log" >&2; exit 2; }
   done
-  py "$root/tests/evaluation/answer_eval.py" --production --dataset "$root/data/eval/${name}_eval.json" \
+  py "$script" --production --dataset "$root/data/eval/${name}_eval.json" \
     --json "$out/$name-$side.json"
   curl -fsS -X DELETE "$qdrant/collections/$collection" > /dev/null
   cd "$root"
@@ -61,7 +64,11 @@ run_side() {  # run_side before|after <code directory>
 run_side before "$work/base"
 run_side after "$root"
 
-limits="$work/base/data/eval/gate.json"          # the base branch's, see gate.json
-[ -f "$limits" ] || limits="$root/data/eval/gate.json"
-cd "$root" && uv run --quiet python tests/evaluation/eval_gate.py "$name" "$out/$name-before.json" "$out/$name-after.json" \
-  --limits "$limits"
+# What the base branch says about limits and questions counts too, so a pull request can't quietly change the test.
+options=()
+[ ! -f "$work/base/data/eval/gate.json" ] || options+=(--base-limits "$work/base/data/eval/gate.json")
+[ ! -f "$work/base/data/eval/${name}_eval.json" ] || options+=(--base-dataset "$work/base/data/eval/${name}_eval.json")
+if git -C "$root" diff --quiet "$base" -- src uv.lock pyproject.toml; then options+=(--answers-code-unchanged); fi
+cd "$root"
+uv run --quiet --locked python tests/evaluation/eval_gate.py "$name" "$out/$name-before.json" "$out/$name-after.json" \
+  ${options[@]+"${options[@]}"}

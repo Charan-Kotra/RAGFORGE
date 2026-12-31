@@ -53,6 +53,7 @@ from pathlib import Path
 from ragforge.app.generation.llm import generate_answer_with_stats
 from ragforge.app.generation.prompts import SYSTEM_PROMPT, SYSTEM_PROMPTS
 from ragforge.app.generation.service import answer_query, get_hybrid_searcher
+from ragforge.app.models.query import QueryRequest
 from ragforge.core.config import get_settings
 from ragforge.evaluation.answer_checks import score_answer
 from ragforge.evaluation.metrics import relevance_flags
@@ -114,6 +115,7 @@ def run(args: argparse.Namespace) -> dict:
         # Whatever the API would use right now, so a change of default is what gets tested.
         args.prompt = next((name for name, text in SYSTEM_PROMPTS.items() if text == SYSTEM_PROMPT), "unnamed")
         args.verifier = "on" if settings.grounding_verifier_enabled else "off"
+        args.top_k = QueryRequest.model_fields["top_k"].default
         system_prompt = SYSTEM_PROMPT
     else:
         system_prompt = SYSTEM_PROMPTS[args.prompt]
@@ -419,7 +421,7 @@ def main() -> None:
     parser.add_argument("--prompt", choices=sorted(SYSTEM_PROMPTS), default="clean-v2")
     parser.add_argument("--verifier", choices=("on", "off"), default="off", help="Grounding verifier (production default: off).")
     parser.add_argument("--production", action="store_true",
-                        help="Use the API's own prompt, model and verifier setting instead of --prompt, --model and --verifier.")
+                        help="Use the API's own prompt, model, verifier setting and top_k instead of the options here.")
     parser.add_argument("--top-k", type=int, default=DEFAULT_TOP_K, help="Chunks passed to the model.")
     parser.add_argument("--only", nargs="+", metavar="QID", help="Run only these question ids.")
     parser.add_argument("--verbose", action="store_true", help="Print every answer with expected text and sources.")
