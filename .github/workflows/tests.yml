@@ -1,8 +1,9 @@
 name: tests
 
 # Offline test suite: no Qdrant, Postgres, Redis or Ollama. Live evaluations
-# (tests/evaluation/*.py) need those services and a GPU-capable machine, so
-# they are run by hand and their results are committed under data/eval/runs/.
+# (tests/evaluation/*.py) need those services. The answer eval also runs on pull
+# requests, in eval-gate.yml; the rest are run by hand, with results committed
+# under data/eval/runs/.
 
 on:
   push:

@@ -21,3 +21,7 @@ wheels/
 
 # Editor and operating system
 .DS_Store
+
+# Local copies from the eval gate
+/.models/
+/eval-gate/
