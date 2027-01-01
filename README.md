@@ -4,7 +4,7 @@ A retrieval-augmented generation (RAG) service that answers questions about docu
 
 The main retrieval and prompt decisions come with the experiment behind them, including two features that were removed or turned off because the evaluation showed they hurt.
 
-![tests](https://github.com/Charan-Kotra/RAGFORGE/actions/workflows/tests.yml/badge.svg)
+![tests](https://github.com/Charan-Kotra/RAGForge/actions/workflows/tests.yml/badge.svg)
 
 ## Architecture
 
