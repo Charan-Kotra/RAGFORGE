@@ -1,0 +1,115 @@
+name: eval gate
+
+# Answers the eval questions with the code before a pull request and with it, and fails if they got worse
+# than data/eval/gate.json allows. The rule is described in docs/evaluation.md.
+#
+# "eval gate" is the check to require in the branch rules. It has no `paths:` filter on purpose: a required
+# check that never starts would leave a README-only pull request waiting forever. Such a pull request skips
+# the slow job instead, and the last job reports success.
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: What to compare with (a commit, or origin/<branch>)
+        default: origin/main
+
+concurrency:
+  group: eval-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # For a pull request, GitHub checks out the result of merging it into the base branch as it is now. The first
+  # parent of that commit is the base to compare with. (base.sha in the event can be older, and other people's
+  # changes since then would count as this pull request's.)
+  BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      eval: ${{ steps.diff.outputs.eval }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Does this change anything the answers depend on?
+        run: |
+          files=$(git diff --name-only "$BASE" HEAD)
+          echo "$files"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || grep -qE \
+            '^(src/|scripts/eval_gate\.sh|tests/evaluation/|data/[^/]+$|data/eval/[^/]+$|uv\.lock|pyproject\.toml|\.github/workflows/eval-gate\.yml)' <<< "$files"
+          then echo "eval=true" >> "$GITHUB_OUTPUT"
+          else echo "eval=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  answers:
+    name: answers (${{ matrix.set }})
+    needs: changes
+    if: needs.changes.outputs.eval == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120        # a 3B model on CPU, twice through the questions
+    strategy:
+      fail-fast: false          # show both reports
+      matrix:
+        set: [lease, policy]
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.19.1
+        ports: ["6333:6333"]
+      ollama:
+        image: ollama/ollama:0.40.26       # pinned: a new version can change answers
+        ports: ["11434:11434"]
+    env:
+      HF_HOME: ${{ github.workspace }}/.models/hf
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.models/fastembed
+      EVAL_GATE_OUT: ${{ github.workspace }}/eval-gate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev
+      - name: Embedding and reranking models
+        uses: actions/cache@v4
+        with:
+          path: .models
+          key: models-${{ hashFiles('src/ragforge/core/config.py', 'src/ragforge/app/retrieval/reranker.py') }}
+          restore-keys: models-
+      - name: Wait for Qdrant and Ollama
+        run: |
+          curl -fsS --retry 30 --retry-delay 2 --retry-all-errors localhost:6333/readyz
+          curl -fsS --retry 30 --retry-delay 2 --retry-all-errors localhost:11434/api/version
+      - name: Compare answers before and after
+        run: scripts/eval_gate.sh "${{ matrix.set }}" "$BASE"
+      - name: Keep both runs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-${{ matrix.set }}
+          path: eval-gate/
+
+  gate:
+    name: eval gate
+    needs: [changes, answers]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Result
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          EVAL: ${{ needs.changes.outputs.eval }}
+          ANSWERS: ${{ needs.answers.result }}
+        run: |
+          echo "changes: $CHANGES, eval needed: $EVAL, answers: $ANSWERS"
+          test "$CHANGES" = success
+          if [ "$EVAL" = false ]; then echo "Nothing the answers depend on has changed."; exit 0; fi
+          test "$ANSWERS" = success

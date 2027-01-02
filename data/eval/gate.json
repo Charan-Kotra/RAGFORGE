@@ -1,0 +1,26 @@
+{
+  "why": [
+    "max_net_loss: on this project's saved lease runs, a change that should not matter (stray spaces in the source text: clean-v2-3b-reindexed-rescored vs clean-v2-3b-sample-lease) cost 1.3 points, so the limit has to be above that. Two questions is the size README and docs/evaluation.md already treat as noise.",
+    "max_new_contradictions: telling someone the opposite of what their lease says is the worst failure here, so one is enough.",
+    "max_fewer_refusals: there are only 7 and 5 unanswerable questions, so one may be noise and two is a pattern.",
+    "max_more_uncited: the clean-v2 prompt was adopted knowing it left 4 more answers uncited; more than that needs a decision. Against the prompt it replaced (current-3b), clean-3b-verifier-off has 8 fewer uncited answers and only 1.3 more points, which alone would look like noise.",
+    "min_score: about 4 points below the accepted runs (lease 0.83, policy 0.72, on an M1). Revisit after the first runs in CI.",
+    "Pull requests are judged by the limits on the base branch, so loosening a limit takes its own pull request. The floor only applies to a change that lowers the score."
+  ],
+  "lease": {
+    "max_net_loss": 2.0,
+    "max_new_contradictions": 0,
+    "max_fewer_refusals": 1,
+    "max_more_uncited": 4,
+    "max_more_bad_citations": 0,
+    "min_score": 0.71
+  },
+  "policy": {
+    "max_net_loss": 2.0,
+    "max_new_contradictions": 0,
+    "max_fewer_refusals": 1,
+    "max_more_uncited": 4,
+    "max_more_bad_citations": 0,
+    "min_score": 0.59
+  }
+}

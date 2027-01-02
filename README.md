@@ -29,6 +29,8 @@ flowchart LR
 
 **Prompt-injection defence:** retrieved chunks that contain instructions aimed at the model ("ignore all previous instructions", chat-template markers, text hidden in invisible Unicode) are left out of the prompt, and links or images the sources do not contain are removed from the answer, so a poisoned document cannot send the reader to a phishing page or leak data through an image URL. Twelve attack cases are tested offline in CI, with no false positives on either evaluation document or on 417 saved model answers. Threat model, controls and known gaps: [SECURITY.md](SECURITY.md).
 
+**Merge gate:** a pull request that changes the prompt, the model or retrieval is evaluated in CI on all 67 questions, before and after the change on the same machine, and can't be merged if the answers got worse. [The rule and where its limits come from](docs/evaluation.md#the-merge-gate).
+
 **API layer:** every request passes through a request-ID middleware that writes one JSON log line per request. Protected endpoints then check the API key (`X-API-Key`, stored only as SHA-256 hashes) and a per-key rate limit in Redis. `/query` checks a Redis answer cache, keyed by a hash of the normalized question and invalidated whenever the indexed content changes. Redis problems never take the API down: rate limiting and caching fail open, with a warning in the log.
 
 ## Results
@@ -126,6 +128,7 @@ All tests run offline, without Docker, Ollama or model downloads. The same suite
 ### Evaluations (need Qdrant and Ollama)
 
 ```bash
+scripts/eval_gate.sh lease       # is my change worse than main? the check CI runs
 uv run python tests/evaluation/retrieval_eval.py
 uv run python tests/evaluation/answer_eval.py --json data/eval/runs/my-run.json
 
@@ -139,7 +142,7 @@ uv run python tests/evaluation/answer_eval.py --compare data/eval/runs/A.json da
 uv run python tests/evaluation/injection_eval.py --json data/eval/runs/injection-3b.json
 ```
 
-`answer_eval.py` options: `--model`, `--prompt {clean,clean-v2,clean-v2-guarded}`, `--verifier {on,off}`, `--top-k`, `--num-ctx`, `--only q04 q06`, `--verbose`, `--rescore RUN.json`. A full run takes about 5 minutes on an M1 MacBook Air.
+`answer_eval.py` options: `--production` (what the API uses), `--model`, `--prompt {clean,clean-v2,clean-v2-guarded}`, `--verifier {on,off}`, `--top-k`, `--num-ctx`, `--only q04 q06`, `--verbose`, `--rescore RUN.json`. A full run takes about 5 minutes on an M1 MacBook Air.
 
 ### Configuration
 

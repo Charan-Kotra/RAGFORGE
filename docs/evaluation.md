@@ -18,6 +18,35 @@ Each change was evaluated against the previous configuration with one variable c
 
 Run files for these comparisons are in [`data/eval/runs/`](../data/eval/runs/), and `answer_eval.py --compare A.json B.json` reproduces each question-by-question diff.
 
+## The merge gate
+
+Every pull request that touches the prompt, the model, retrieval or anything else the answers depend on is evaluated in CI ([`eval-gate.yml`](../.github/workflows/eval-gate.yml)). It answers all 67 questions twice, with the code before the change and with the change, and fails if the answers got worse. The check's page lists every question that lost points, with the new answer.
+
+| Check | Fails when |
+|---|---|
+| Points: fact recall, or 1 for a correct refusal | more than 2 are lost, net |
+| Score floor | the change lowers the score to below 0.71 (lease) or 0.59 (policy), so small losses can't add up over many changes |
+| Wrong yes/no answers | there is one more |
+| Correct refusals | there are two fewer |
+| Answers without a citation | there are more than 4 more |
+| Citations to a missing source | there is one more |
+
+**Why both sides run every time.** The same model at temperature 0 gives different answers on different hardware, so the runs saved from a laptop can't be the baseline in CI. Both sides run on one machine, one after the other.
+
+**Where the limits come from.** The runs in [`data/eval/runs/`](../data/eval/runs/) show how much a score moves on its own: stray spaces in the source text cost 1.3 points. The gate is tested on those runs ([`tests/test_eval_gate.py`](../tests/test_eval_gate.py)): it passes repeat runs, the space change and the changes that were adopted, and blocks the grounding verifier (15 points lost) and a return to the old prompt. The old prompt is the interesting one: against the prompt that first replaced it (`clean-3b-verifier-off`), it loses only 1.3 points, the same as noise, and is caught because 8 more answers have no citation.
+
+**What it can't do.** A loss of one or two questions passes, because at this size it can't be told from noise. The questions are the ones the prompts were developed against, so a pass means "not worse on these", not "good".
+
+**What it tests is what ships.** The eval runs with `--production`: the prompt, model, verifier setting and `top_k` come from the code's defaults, not from flags, so switching a default is itself a tested change. Each side runs with its own locked dependencies, so an update that changes retrieval shows up. An incomplete run fails.
+
+**Changing the test itself.** Pull requests are judged by the limits on the base branch, so loosening one takes its own pull request. Questions can be removed only by a change that leaves the code alone, and edited labels are listed in the report. The scoring code and the workflow do come from the pull request: a change to those needs a person's eye, not a green check. The Ollama version is the same for both sides, so updating it is not tested by the gate: compare two saved runs instead.
+
+The same check locally, before pushing (Qdrant and Ollama running):
+
+```bash
+scripts/eval_gate.sh lease       # or policy; compares your working copy with origin/main
+```
+
 ## How answers are evaluated
 
 There is no LLM judge. [`answer_checks.py`](../src/ragforge/evaluation/answer_checks.py) scores answers deterministically:
